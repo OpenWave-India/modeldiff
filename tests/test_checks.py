@@ -17,7 +17,8 @@ def test_exact_strips_whitespace_by_default(make_case):
 def test_exact_is_case_sensitive_by_default(make_case):
     result = evaluate(make_case(type="exact", expected="Hello"), "hello")
     assert not result.passed
-    assert result.reason == "output differs from expected at character 0"
+    assert result.reason.startswith("output differs from expected at character 0")
+    assert "expected 'Hello', got 'hello'" in result.reason
 
 
 def test_exact_ignore_case_and_no_strip(make_case):
@@ -28,7 +29,8 @@ def test_exact_ignore_case_and_no_strip(make_case):
 
 def test_exact_reports_position_for_prefix(make_case):
     result = evaluate(make_case(type="exact", expected="abc"), "abcdef")
-    assert result.reason.endswith("character 3")
+    assert result.reason.startswith("output differs from expected at character 3")
+    assert "expected 'abc', got 'abcdef'" in result.reason
 
 
 def test_exact_normalize_whitespace(make_case):
@@ -51,7 +53,47 @@ def test_exact_normalize_whitespace_reports_position_on_normalized_text(make_cas
     )
     result = evaluate(case, "Hello\r\n  there")
     assert not result.passed
-    assert result.reason == "output differs from expected at character 6"
+    assert result.reason.startswith("output differs from expected at character 6")
+    assert "expected 'Hello world', got 'Hello there'" in result.reason
+
+
+def test_exact_excerpt_for_middle_mismatch(make_case):
+    expected = "The invoice total is 1250 USD for this order."
+    actual = "The invoice total is 1520 USD for this order."
+    result = evaluate(make_case(type="exact", expected=expected), actual)
+    assert not result.passed
+    assert result.reason.startswith("output differs from expected at character 22")
+    assert "expected '...e invoice total is 1250 USD for this ord...'" in result.reason
+    assert "got '...e invoice total is 1520 USD for this ord...'" in result.reason
+
+
+def test_exact_excerpt_for_start_mismatch(make_case):
+    expected = "Alpha " + ("x" * 40)
+    actual = "Beta " + ("x" * 40)
+    result = evaluate(make_case(type="exact", expected=expected), actual)
+    assert not result.passed
+    assert result.reason.startswith("output differs from expected at character 0")
+    assert "expected 'Alpha xxxxxxxxxxxxxx...'" in result.reason
+    assert "got 'Beta xxxxxxxxxxxxxxx...'" in result.reason
+
+
+def test_exact_excerpt_for_prefix_mismatch(make_case):
+    expected = "a" * 30
+    actual = ("a" * 30) + ("b" * 30)
+    result = evaluate(make_case(type="exact", expected=expected), actual)
+    assert not result.passed
+    assert result.reason.startswith("output differs from expected at character 30")
+    assert "expected '..." + ("a" * 20) + "'" in result.reason
+    assert "got '..." + ("a" * 20) + ("b" * 20) + "...'" in result.reason
+
+
+def test_exact_excerpt_is_bounded_for_long_outputs(make_case):
+    expected = ("x" * 5000) + "expected" + ("y" * 5000)
+    actual = ("x" * 5000) + "actual" + ("y" * 5000)
+    result = evaluate(make_case(type="exact", expected=expected), actual)
+    assert not result.passed
+    assert result.reason.startswith("output differs from expected at character 5000")
+    assert len(result.reason) < 200
 
 
 # --- json --------------------------------------------------------------------
