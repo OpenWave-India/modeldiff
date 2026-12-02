@@ -395,12 +395,6 @@ The `summary` object includes:
 
 By default, ModelDiff refuses to compare runs with different suite names or different `suite_sha256` values. A suite-hash mismatch can be allowed with the CLI's `--allow-suite-mismatch` option, but the comparison includes a note because the case definitions may not be equivalent. Cases present on only one side are represented using the corresponding missing category.
 
-## Related documentation
-
-- [README](../README.md) — quickstart, case types, configuration, CLI, result capture, and measurements.
-- [Contributing guide](../CONTRIBUTING.md) — development setup, checks, and contribution expectations.
-- [Architecture](architecture.md) — module responsibilities and design decisions.
-
 ### Must-pass comparison blockers
 
 A result with `must_pass: true` in either run requires the candidate case to pass. The optional
@@ -418,3 +412,9 @@ change. `compare --exit-zero` still returns zero for report-only use.
 JUnit includes a `Blocked by must-pass cases` property with case IDs and reasons. Blocking
 cases are ordered first and get a `failure` or `error` element of type `must_pass`, including a
 failure for a missing required candidate. Other cases retain their previous JUnit behavior.
+
+## Related documentation
+
+- [README](../README.md) — quickstart, case types, configuration, CLI, result capture, and measurements.
+- [Contributing guide](../CONTRIBUTING.md) — development setup, checks, and contribution expectations.
+- [Architecture](architecture.md) — module responsibilities and design decisions.
