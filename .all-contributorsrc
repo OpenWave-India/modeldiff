@@ -139,6 +139,27 @@
         "test",
         "doc"
       ]
+    },
+    {
+      "login": "jwalith4418-Mj",
+      "name": "Jwalith",
+      "avatar_url": "https://avatars.githubusercontent.com/u/232281058?v=4",
+      "profile": "https://github.com/jwalith4418-Mj",
+      "contributions": [
+        "code",
+        "test",
+        "doc"
+      ]
+    },
+    {
+      "login": "Smitpvt",
+      "name": "Smit",
+      "avatar_url": "https://avatars.githubusercontent.com/u/166059422?v=4",
+      "profile": "https://github.com/Smitpvt",
+      "contributions": [
+        "code",
+        "test"
+      ]
     }
   ]
 }
