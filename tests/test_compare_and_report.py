@@ -9,7 +9,7 @@ import pytest
 from modeldiff.compare import compare_runs
 from modeldiff.errors import ValidationError
 from modeldiff.report import render_comparison, render_run
-from modeldiff.results import CaseResult, RunResult
+from modeldiff.results import RESULT_FORMAT_V2, CaseResult, CaseSummary, RunResult
 
 SHA = "a" * 64
 
@@ -385,3 +385,147 @@ def test_case_hashes_allow_reordered_cases():
     comp = compare_runs(make_run("b", a, b), make_run("c", b, a, sha="c" * 64))
     assert not comp.suite_mismatch
     assert comp.regressions == []
+
+
+# --- repeated runs (modeldiff.run/v2) -------------------------------------------
+
+
+def v2_case(
+    case_id,
+    pass_count,
+    total_attempts,
+    distinct_hashes,
+    latencies=(10.0, 20.0, 30.0),
+    type="exact",
+    reason=None,
+):
+    status = "pass" if pass_count == total_attempts else ("error" if pass_count == 0 else "fail")
+    if pass_count == 0 and reason:
+        status = "fail"
+    min_ms, med_ms, max_ms = latencies
+    return CaseResult(
+        case_id=case_id,
+        type=type,
+        status=status,
+        timestamp="2026-01-01T00:00:00Z",
+        reason=reason,
+        output="first" if distinct_hashes else None,
+        output_sha256=distinct_hashes[0] if distinct_hashes else None,
+        duration_ms=med_ms,
+        duration_source="recorded",
+        summary=CaseSummary(
+            pass_count=pass_count,
+            total_attempts=total_attempts,
+            pass_rate=pass_count / total_attempts,
+            distinct_output_hashes=list(distinct_hashes),
+            latency_min_ms=min_ms,
+            latency_median_ms=med_ms,
+            latency_max_ms=max_ms,
+        ),
+    )
+
+
+def make_v2_run(config_id, *results, repeat=3, suite="s", sha=SHA):
+    return RunResult(
+        suite=suite,
+        suite_sha256=sha,
+        config={"id": config_id, "provider": "replay"},
+        started_at="2026-01-01T00:00:00Z",
+        results=list(results),
+        format=RESULT_FORMAT_V2,
+        repeat=repeat,
+    )
+
+
+def test_v2_regression_includes_flaky_baselines_and_stable_to_flaky():
+    base = make_v2_run(
+        "b",
+        v2_case("stable-to-flaky", 3, 3, ["h1"]),
+        v2_case("flaky-to-zero", 2, 3, ["h1", "h2"]),
+        v2_case("flaky-to-pass", 2, 3, ["h1", "h2"]),
+        v2_case("zero-to-zero", 0, 3, ["h1"], reason="still bad"),
+    )
+    cand = make_v2_run(
+        "c",
+        v2_case("stable-to-flaky", 2, 3, ["h1", "h2"], reason="missed once"),
+        v2_case("flaky-to-zero", 0, 3, ["h3"], reason="all failed"),
+        v2_case("flaky-to-pass", 3, 3, ["h1"]),
+        v2_case("zero-to-zero", 0, 3, ["h1"], reason="still bad"),
+    )
+    comp = compare_runs(base, cand)
+    cats = {c.case_id: c.category for c in comp.cases}
+    assert cats == {
+        "stable-to-flaky": "regression",
+        "flaky-to-zero": "regression",
+        "flaky-to-pass": "fixed",
+        "zero-to-zero": "still_failing",
+    }
+    flaky_ids = [c.case_id for c in comp.flaky_cases]
+    assert flaky_ids == ["stable-to-flaky", "flaky-to-zero", "flaky-to-pass"]
+
+    text = render_comparison(comp, "text")
+    assert "REGRESSIONS FOUND (2)" in text
+    assert "Flaky (3):" in text
+    assert "pass (3/3) -> fail (2/3)" in text
+    assert "fail (2/3) -> fail (0/3)" in text
+
+    md = render_comparison(comp, "markdown")
+    assert "[flaky]" in md
+    assert "pass (3/3) -> fail (2/3)" in md
+
+    data = json.loads(render_comparison(comp, "json"))
+    assert data["summary"]["flaky"] == 3
+    by_id = {c["case_id"]: c for c in data["cases"]}
+    assert by_id["stable-to-flaky"]["baseline_pass_count"] == 3
+    assert by_id["stable-to-flaky"]["candidate_pass_count"] == 2
+    assert by_id["stable-to-flaky"]["flaky"] is True
+
+
+def test_v2_all_passing_distinct_outputs_is_not_flaky():
+    base = make_v2_run("b", v2_case("varied", 3, 3, ["h1"]))
+    cand = make_v2_run("c", v2_case("varied", 3, 3, ["h1", "h2", "h3"]))
+    comp = compare_runs(base, cand)
+    assert comp.regressions == []
+    assert comp.flaky_cases == []
+    assert [c.case_id for c in comp.behavior_changes] == ["varied"]
+
+    text = render_comparison(comp, "text")
+    assert "Flaky" not in text
+    assert "Passing with changed output (review, not a regression) (1):" in text
+    assert "3 distinct outputs" in text
+
+    md = render_comparison(comp, "markdown")
+    assert "yes (3 distinct outputs)" in md
+    assert "[flaky]" not in md
+
+    root = ET.fromstring(render_comparison(comp, "junit"))
+    system_out = root.find(".//system-out")
+    assert system_out is not None
+    assert "3 distinct outputs" in system_out.text
+
+
+def test_v2_compares_using_median_latency():
+    # Outlier max_ms is huge (5000 ms), but median is unchanged (20 -> 20 ms).
+    base = make_v2_run("b", v2_case("a", 3, 3, ["h1"], latencies=(10.0, 20.0, 30.0)))
+    cand = make_v2_run("c", v2_case("a", 3, 3, ["h1"], latencies=(15.0, 20.0, 5000.0)))
+    comp = compare_runs(base, cand, latency_threshold_pct=50)
+    assert comp.cases[0].baseline_duration_ms == 20.0
+    assert comp.cases[0].candidate_duration_ms == 20.0
+    assert comp.slowdowns == []
+
+
+def test_compare_v1_baseline_with_v2_candidate():
+    base = make_run("b", case("a", "pass", duration=100.0))
+    cand = make_v2_run(
+        "c", v2_case("a", 2, 3, ["h1", "h2"], latencies=(90.0, 110.0, 130.0), reason="flaked")
+    )
+    comp = compare_runs(base, cand)
+    c = comp.cases[0]
+    assert c.category == "regression"
+    assert c.flaky is True
+    assert c.baseline_duration_ms == 100.0
+    assert c.candidate_duration_ms == 110.0
+    assert c.baseline_pass_count == 1
+    assert c.baseline_total_attempts == 1
+    assert c.candidate_pass_count == 2
+    assert c.candidate_total_attempts == 3

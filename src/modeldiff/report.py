@@ -65,11 +65,14 @@ def render_run(run: RunResult, fmt: str = "text") -> str:
 def _summary_line(comp: Comparison) -> str:
     c = comp.counts()
     total = len(comp.cases)
-    return (
+    line = (
         f"{total} cases: {c['regression']} regressed, {c['fixed']} fixed, "
         f"{c['still_failing']} still failing, {c['unchanged_pass']} passing in both, "
         f"{len(comp.behavior_changes)} passing with changed output"
     )
+    if comp.flaky_cases:
+        line += f", {len(comp.flaky_cases)} flaky"
+    return line
 
 
 def _verdict(comp: Comparison) -> str:
@@ -81,7 +84,22 @@ def _verdict(comp: Comparison) -> str:
 
 
 def _transition(case: CaseComparison) -> str:
-    return f"{case.baseline_status or 'missing'} -> {case.candidate_status or 'missing'}"
+    repeated = (case.baseline_total_attempts or 1) > 1 or (case.candidate_total_attempts or 1) > 1
+    base = case.baseline_status or "missing"
+    cand = case.candidate_status or "missing"
+    if repeated:
+        if case.baseline_total_attempts is not None:
+            base += f" ({case.baseline_pass_count}/{case.baseline_total_attempts})"
+        if case.candidate_total_attempts is not None:
+            cand += f" ({case.candidate_pass_count}/{case.candidate_total_attempts})"
+    return f"{base} -> {cand}"
+
+
+def _distinct_note(case: CaseComparison) -> str:
+    count = case.candidate_distinct_outputs
+    if count is not None and count > 1:
+        return f" ({count} distinct outputs)"
+    return ""
 
 
 def _latency_lines(comp: Comparison) -> list[str]:
@@ -151,19 +169,31 @@ def _render_text(comp: Comparison) -> str:
         f"{_verdict(comp)}  -  {_summary_line(comp)}",
     ]
 
-    def section(title: str, items: list[CaseComparison], show_reason: bool = True) -> None:
+    def section(
+        title: str,
+        items: list[CaseComparison],
+        show_reason: bool = True,
+        show_distinct: bool = False,
+    ) -> None:
         if not items:
             return
         lines.extend(["", f"{title} ({len(items)}):"])
         for c in items:
             reason = f": {_short(c.candidate_reason)}" if show_reason and c.candidate_reason else ""
-            lines.append(f"  {c.case_id} [{c.type}] {_transition(c)}{reason}")
+            note = _distinct_note(c) if show_distinct else ""
+            lines.append(f"  {c.case_id} [{c.type}] {_transition(c)}{note}{reason}")
 
     lines.extend(_blocking_lines(comp))
     section("Regressions", comp.regressions)
     section("Fixed", comp.by_category("fixed"), show_reason=False)
     section("Still failing", comp.by_category("still_failing"))
-    section("Passing with changed output (review, not a regression)", comp.behavior_changes, False)
+    section("Flaky", comp.flaky_cases)
+    section(
+        "Passing with changed output (review, not a regression)",
+        comp.behavior_changes,
+        show_reason=False,
+        show_distinct=True,
+    )
     section("Missing in candidate", comp.by_category("missing_in_candidate"), False)
     section("Missing in baseline", comp.by_category("missing_in_baseline"), False)
 
@@ -220,14 +250,17 @@ def _render_markdown(comp: Comparison) -> str:
     }
     for c in sorted(comp.cases, key=lambda c: (c.blocking_reason is None, order[c.category])):
         changed = {True: "yes", False: "no", None: "unknown"}[c.output_changed]
+        if c.candidate_distinct_outputs and c.candidate_distinct_outputs > 1:
+            changed += f" ({c.candidate_distinct_outputs} distinct outputs)"
         if c.label_change:
             changed += f" (`{c.label_change[0]}` -> `{c.label_change[1]}`)"
         latency = f"{_ms(c.baseline_duration_ms)} -> {_ms(c.candidate_duration_ms)}"
         if c.slowdown:
             latency += " (slower)"
         reason = _md_cell(_short(c.candidate_reason)) if c.category != "unchanged_pass" else ""
+        flaky_tag = " [flaky]" if c.flaky else ""
         lines.append(
-            f"| `{c.case_id}` | {c.type} | {c.category.replace('_', ' ')} ({_transition(c)}) "
+            f"| `{c.case_id}` | {c.type} | {c.category.replace('_', ' ')}{flaky_tag} ({_transition(c)}) "
             f"| {changed} | {latency} | {reason} |"
         )
     lines.extend(_warning_lines(comp, markdown=True))
@@ -330,7 +363,10 @@ def _render_junit(comp: Comparison) -> str:
 
         elif case.category == "unchanged_pass" and case.output_changed is True:
             note = ET.SubElement(testcase, "system-out")
-            note.text = "Output changed between baseline and candidate; both cases passed."
+            note.text = (
+                "Output changed between baseline and candidate; both cases passed"
+                f"{_distinct_note(case)}."
+            )
 
     root.set("failures", str(failures))
     root.set("errors", str(errors))

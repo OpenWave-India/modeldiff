@@ -47,6 +47,7 @@ Ordinary unit tests do not cover these cases well, because the "code" that chang
 - **Reproducible result files** (`modeldiff.run/v1` JSON) recording the output or its hash, status, failure reason, latency, timestamp, runtime and model metadata, and errors. Keys that look like secrets are redacted.
 - **Reports** in text, Markdown, or JSON, written to stdout or a file.
 - **Latency comparison** with an opt-in threshold. Slowdowns are reported but do not fail the build unless you ask them to.
+- **Repeated runs (`--repeat N`).** Run each case `N` times to separate flakiness and latency noise from real changes. When `--repeat 1` (the default), ModelDiff keeps writing `modeldiff.run/v1` unchanged. When `--repeat > 1`, it writes `modeldiff.run/v2` with per-attempt `attempts` and a per-case `summary` (`pass_count`, `total_attempts`, `pass_rate`, `distinct_output_hashes`, `latency_min_ms`, `latency_median_ms`, `latency_max_ms`). `compare` loads both `v1` and `v2` seamlessly (upcasting `v1` runs in memory as 1-attempt `v2`), treats any drop in pass rate as a regression (including flaky baselines such as `2/3 -> 0/3` or `3/3 -> 2/3`), uses `"flaky"` only for cases that both pass and fail across attempts, keeps all-passing cases with differing outputs under `"Passing with changed output"` with a distinct-output count note, and compares **median latency**.
 - **Optional process memory** measurement via `psutil`, clearly labelled as ModelDiff's own process.
 - **Two providers.** `replay` serves recorded outputs and needs no model; `ollama` calls a local Ollama server using only the standard library.
 - **CI-friendly CLI** with stable exit codes.
@@ -432,7 +433,7 @@ legacy definition hashes; marking a case true changes its definition hash like a
 ```
 modeldiff validate SUITE [SUITE ...] [--plugin P ...]
 modeldiff run SUITE --config CFG --output OUT [--tag T ...] [--capture full|hash|none]
-              [--plugin P ...] [--enforce-performance] [--fail-on-failure]
+              [--repeat N] [--plugin P ...] [--enforce-performance] [--fail-on-failure]
 modeldiff compare BASELINE CANDIDATE [--format text|markdown|json|junit] [--output FILE]
               [--latency-threshold PCT] [--min-latency-delta MS] [--fail-on-latency]
               [--allow-suite-mismatch] [--exit-zero]
@@ -575,9 +576,8 @@ The test suite uses fixtures and mocks only. It does not download models or make
 
 - No semantic or similarity scoring. A changed output that still meets its criterion is reported for review, not judged.
 - One live provider (Ollama, `/api/generate`, single-turn prompts). Chat-style message lists and native tool-call responses are not sent or parsed from the provider. `tool_call` checks evaluate the output text.
-- Cases run sequentially. There is no parallelism and no repeated sampling to estimate variance.
+- Cases run sequentially. There is no parallelism across cases.
 - Memory measurement covers the ModelDiff process only.
-- Latency thresholds compare single measurements per case and are sensitive to noise.
 
 ## Roadmap
 
