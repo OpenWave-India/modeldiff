@@ -627,6 +627,9 @@ Thanks to everyone who has contributed to ModelDiff. Contributors are added here
       <td align="center" valign="top" width="14.28%"><a href="https://github.com/jwalith4418-Mj"><img src="https://avatars.githubusercontent.com/u/232281058?v=4?s=80" width="80px;" alt="Jwalith"/><br /><sub><b>Jwalith</b></sub></a><br /><a href="https://github.com/OpenWave-India/modeldiff/commits?author=jwalith4418-Mj" title="Code">💻</a> <a href="https://github.com/OpenWave-India/modeldiff/commits?author=jwalith4418-Mj" title="Tests">⚠️</a> <a href="https://github.com/OpenWave-India/modeldiff/commits?author=jwalith4418-Mj" title="Documentation">📖</a></td>
       <td align="center" valign="top" width="14.28%"><a href="https://github.com/Smitpvt"><img src="https://avatars.githubusercontent.com/u/166059422?v=4?s=80" width="80px;" alt="Smit"/><br /><sub><b>Smit</b></sub></a><br /><a href="https://github.com/OpenWave-India/modeldiff/commits?author=Smitpvt" title="Code">💻</a> <a href="https://github.com/OpenWave-India/modeldiff/commits?author=Smitpvt" title="Tests">⚠️</a></td>
     </tr>
+    <tr>
+      <td align="center" valign="top" width="14.28%"><a href="https://github.com/PrachiBhardwaj808"><img src="https://avatars.githubusercontent.com/u/220292512?v=4?s=80" width="80px;" alt="Prachi Bhardwaj"/><br /><sub><b>Prachi Bhardwaj</b></sub></a><br /><a href="https://github.com/OpenWave-India/modeldiff/commits?author=PrachiBhardwaj808" title="Code">💻</a> <a href="https://github.com/OpenWave-India/modeldiff/commits?author=PrachiBhardwaj808" title="Tests">⚠️</a> <a href="https://github.com/OpenWave-India/modeldiff/commits?author=PrachiBhardwaj808" title="Documentation">📖</a></td>
+    </tr>
   </tbody>
 </table>
 <!-- ALL-CONTRIBUTORS-LIST:END -->
