@@ -17,11 +17,12 @@ from dataclasses import asdict, dataclass, field
 from typing import Any
 
 from modeldiff.errors import ValidationError
-from modeldiff.results import CaseResult, RunResult
+from modeldiff.results import CaseResult, RunResult, normalize_to_v2
 
 CATEGORIES = (
     "regression",
     "fixed",
+    "flaky",
     "still_failing",
     "unchanged_pass",
     "missing_in_candidate",
@@ -46,6 +47,13 @@ class CaseComparison:
     baseline_warnings: list[str] = field(default_factory=list)
     candidate_warnings: list[str] = field(default_factory=list)
     must_pass: bool = False
+    baseline_pass_count: int | None = None
+    baseline_total_attempts: int | None = None
+    candidate_pass_count: int | None = None
+    candidate_total_attempts: int | None = None
+    baseline_distinct_outputs: int | None = None
+    candidate_distinct_outputs: int | None = None
+    flaky: bool = False
 
     @property
     def blocking_reason(self) -> str | None:
@@ -113,6 +121,11 @@ class Comparison:
         return [c for c in self.cases if c.label_change is not None]
 
     @property
+    def flaky_cases(self) -> list[CaseComparison]:
+        """Cases that passed in some attempts and failed in others."""
+        return [c for c in self.cases if c.flaky]
+
+    @property
     def slowdowns(self) -> list[CaseComparison]:
         return [c for c in self.cases if c.slowdown]
 
@@ -127,11 +140,27 @@ class Comparison:
             "output_changed": sum(1 for c in self.cases if c.output_changed),
             "behavior_changes": len(self.behavior_changes),
             "label_changes": len(self.label_changes),
+            "flaky_cases": len(self.flaky_cases),
             "slowdowns": len(self.slowdowns),
         }
         for case_dict, case in zip(data["cases"], self.cases, strict=True):
             if not case.must_pass:
                 del case_dict["must_pass"]
+            if not case.flaky:
+                del case_dict["flaky"]
+            repeated = (case.baseline_total_attempts or 1) > 1 or (
+                case.candidate_total_attempts or 1
+            ) > 1
+            if not repeated:
+                for key in (
+                    "baseline_pass_count",
+                    "baseline_total_attempts",
+                    "candidate_pass_count",
+                    "candidate_total_attempts",
+                    "baseline_distinct_outputs",
+                    "candidate_distinct_outputs",
+                ):
+                    del case_dict[key]
             case_dict["duration_delta_ms"] = case.duration_delta_ms
             if case.label_change is not None:
                 case_dict["label_change"] = {
@@ -157,17 +186,36 @@ class Comparison:
         return data
 
 
+def _is_flaky(result: CaseResult | None) -> bool:
+    if result is None or result.summary is None:
+        return False
+    return 0 < result.summary.pass_count < result.summary.total_attempts
+
+
 def _category(base: CaseResult | None, cand: CaseResult | None) -> str:
     if cand is None:
         return "missing_in_candidate"
     if base is None:
         return "missing_in_baseline"
-    if base.status == "pass":
-        return "unchanged_pass" if cand.status == "pass" else "regression"
-    return "fixed" if cand.status == "pass" else "still_failing"
+    base_s, cand_s = base.summary, cand.summary
+    if base_s is None or cand_s is None:
+        if base.status == "pass":
+            return "unchanged_pass" if cand.status == "pass" else "regression"
+        return "fixed" if cand.status == "pass" else "still_failing"
+    if cand_s.pass_count == cand_s.total_attempts:
+        return "unchanged_pass" if base_s.pass_count == base_s.total_attempts else "fixed"
+    if base_s.pass_count > 0 and cand_s.pass_rate < base_s.pass_rate:
+        return "regression"
+    if cand_s.pass_count > 0:
+        return "flaky"
+    return "still_failing"
 
 
 def _output_changed(base: CaseResult, cand: CaseResult) -> bool | None:
+    base_hashes = set(base.summary.distinct_output_hashes) if base.summary else set()
+    cand_hashes = set(cand.summary.distinct_output_hashes) if cand.summary else set()
+    if base_hashes and cand_hashes:
+        return base_hashes != cand_hashes or len(cand_hashes) > 1 or len(base_hashes) > 1
     if base.output_sha256 and cand.output_sha256:
         return base.output_sha256 != cand.output_sha256
     if base.output is not None and cand.output is not None:
@@ -189,6 +237,8 @@ def compare_runs(
     ``min_latency_delta_ms``. Flagged cases are reported, not counted as
     regressions.
     """
+    baseline = normalize_to_v2(baseline)
+    candidate = normalize_to_v2(candidate)
     problems = []
     if baseline.suite != candidate.suite:
         problems.append(f"suite names differ: {baseline.suite!r} vs {candidate.suite!r}")
@@ -237,6 +287,10 @@ def compare_runs(
     for case_id in ordered_ids:
         base, cand = base_by_id.get(case_id), cand_by_id.get(case_id)
         ref = base or cand
+        base_s = base.summary if base else None
+        cand_s = cand.summary if cand else None
+        base_lat = base_s.latency_median_ms if base_s else (base.duration_ms if base else None)
+        cand_lat = cand_s.latency_median_ms if cand_s else (cand.duration_ms if cand else None)
         comp = CaseComparison(
             case_id=case_id,
             type=ref.type,
@@ -248,8 +302,15 @@ def compare_runs(
             candidate_reason=(cand.reason or cand.error) if cand else None,
             baseline_warnings=list(base.warnings) if base else [],
             candidate_warnings=list(cand.warnings) if cand else [],
-            baseline_duration_ms=base.duration_ms if base else None,
-            candidate_duration_ms=cand.duration_ms if cand else None,
+            baseline_duration_ms=base_lat,
+            candidate_duration_ms=cand_lat,
+            baseline_pass_count=base_s.pass_count if base_s else None,
+            baseline_total_attempts=base_s.total_attempts if base_s else None,
+            candidate_pass_count=cand_s.pass_count if cand_s else None,
+            candidate_total_attempts=cand_s.total_attempts if cand_s else None,
+            baseline_distinct_outputs=len(base_s.distinct_output_hashes) if base_s else None,
+            candidate_distinct_outputs=len(cand_s.distinct_output_hashes) if cand_s else None,
+            flaky=_is_flaky(base) or _is_flaky(cand),
         )
         if base and cand:
             comp.output_changed = _output_changed(base, cand)

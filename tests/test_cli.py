@@ -745,3 +745,60 @@ def test_init_force_preserves_unrelated_files(tmp_path, capsys):
     assert (project / "configs" / "candidate.yaml").is_file()
     assert (project / "recorded" / "baseline.json").is_file()
     assert (project / "recorded" / "candidate.json").is_file()
+
+
+def test_run_repeat_writes_v2_and_default_writes_v1(tmp_path, quickstart):
+    q = quickstart
+    out_v1 = tmp_path / "v1.json"
+    out_v2 = tmp_path / "v2.json"
+    assert (
+        main(["run", q["suite"], "-c", q["baseline"], "-o", str(out_v1), "--plugin", q["plugin"]])
+        == 0
+    )
+    data_v1 = json.loads(out_v1.read_text(encoding="utf-8"))
+    assert data_v1["format"] == "modeldiff.run/v1"
+    assert "repeat" not in data_v1
+
+    assert (
+        main(
+            [
+                "run",
+                q["suite"],
+                "-c",
+                q["baseline"],
+                "-o",
+                str(out_v2),
+                "--plugin",
+                q["plugin"],
+                "--repeat",
+                "3",
+            ]
+        )
+        == 0
+    )
+    data_v2 = json.loads(out_v2.read_text(encoding="utf-8"))
+    assert data_v2["format"] == "modeldiff.run/v2"
+    assert data_v2["repeat"] == 3
+    assert all(len(r["attempts"]) == 3 for r in data_v2["results"])
+    assert all(r["summary"]["total_attempts"] == 3 for r in data_v2["results"])
+
+
+@pytest.mark.parametrize("bad_repeat", ["0", "-2"])
+def test_run_repeat_rejects_non_positive_values(tmp_path, quickstart, bad_repeat):
+    q = quickstart
+    with pytest.raises(SystemExit) as exc:
+        main(
+            [
+                "run",
+                q["suite"],
+                "-c",
+                q["baseline"],
+                "-o",
+                str(tmp_path / "out.json"),
+                "--plugin",
+                q["plugin"],
+                "--repeat",
+                bad_repeat,
+            ]
+        )
+    assert exc.value.code == 2

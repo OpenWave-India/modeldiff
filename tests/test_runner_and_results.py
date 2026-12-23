@@ -9,7 +9,14 @@ from modeldiff.checks import register_check
 from modeldiff.config import parse_config
 from modeldiff.errors import ProviderError, ValidationError
 from modeldiff.providers import ProviderResponse
-from modeldiff.results import RunResult, load_run, save_run
+from modeldiff.results import (
+    RESULT_FORMAT,
+    RESULT_FORMAT_V2,
+    RunResult,
+    load_run,
+    normalize_to_v2,
+    save_run,
+)
 from modeldiff.runner import run_suite
 
 
@@ -194,6 +201,233 @@ def test_case_hash_is_optional_for_older_files():
     for result in data["results"]:
         result.pop("case_sha256", None)
     assert all(result.case_sha256 is None for result in RunResult.from_dict(data).results)
+
+
+class ScriptedProvider:
+    """In-memory provider returning scripted outputs, latencies, or errors per attempt."""
+
+    name = "scripted"
+
+    def __init__(self, script):
+        self.script = script
+        self.calls: dict[str, int] = {}
+
+    def generate(self, case):
+        idx = self.calls.get(case.id, 0)
+        self.calls[case.id] = idx + 1
+        entry = self.script[case.id][idx]
+        if isinstance(entry, Exception):
+            raise entry
+        if isinstance(entry, tuple):
+            output, latency_ms = entry
+            return ProviderResponse(output, {}, latency_ms)
+        return ProviderResponse(entry, {}, None)
+
+    def describe(self):
+        return {"provider": "scripted"}
+
+
+def test_repeat_one_stays_v1_without_attempts_or_summary(tmp_path):
+    result = run_suite(
+        SUITE,
+        config(),
+        ScriptedProvider({"a": ["yes"], "b": ["pos"], "c": ["{}"]}),
+        repeat=1,
+    )
+    assert result.format == RESULT_FORMAT
+    assert result.repeat is None
+    path = tmp_path / "v1.json"
+    save_run(result, path)
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    assert raw["format"] == "modeldiff.run/v1"
+    assert "repeat" not in raw
+    for item in raw["results"]:
+        assert "attempts" not in item
+        assert "summary" not in item
+
+
+def test_repeat_rejects_values_below_one():
+    with pytest.raises(ValueError, match="repeat must be >= 1"):
+        run_suite(SUITE, config(), DictProvider({"a": "yes", "b": "pos", "c": "{}"}), repeat=0)
+
+
+def test_repeat_records_attempts_and_summary_for_stable_flaky_and_regressed_cases(tmp_path):
+    provider = ScriptedProvider(
+        {
+            # Stable pass: identical outputs every attempt.
+            "a": [("yes", 10.0), ("yes", 30.0), ("yes", 20.0)],
+            # Flaky: alternates pass/fail/pass with different outputs.
+            "b": [("pos", 100.0), ("neg", 40.0), ("pos", 70.0)],
+            # Regressed / all-failing: 0/3 pass with 3 distinct outputs.
+            "c": [("bad1", 5.0), ("bad2", 15.0), ("bad3", 25.0)],
+        }
+    )
+    result = run_suite(SUITE, config(), provider, repeat=3)
+    assert result.format == RESULT_FORMAT_V2
+    assert result.repeat == 3
+    by_id = result.by_id()
+
+    a = by_id["a"]
+    assert a.status == "pass"
+    assert len(a.attempts) == 3
+    assert a.summary.pass_count == 3
+    assert a.summary.total_attempts == 3
+    assert a.summary.pass_rate == 1.0
+    assert len(a.summary.distinct_output_hashes) == 1
+    assert a.summary.latency_min_ms == 10.0
+    assert a.summary.latency_median_ms == 20.0
+    assert a.summary.latency_max_ms == 30.0
+    assert a.duration_ms == 20.0
+
+    b = by_id["b"]
+    assert b.status == "fail"
+    assert [att.status for att in b.attempts] == ["pass", "fail", "pass"]
+    assert b.summary.pass_count == 2
+    assert b.summary.total_attempts == 3
+    assert b.summary.pass_rate == pytest.approx(2 / 3)
+    assert len(b.summary.distinct_output_hashes) == 2
+    assert b.summary.latency_min_ms == 40.0
+    assert b.summary.latency_median_ms == 70.0
+    assert b.summary.latency_max_ms == 100.0
+    assert b.duration_ms == 70.0
+    assert b.reason is not None and "neg" in b.reason
+
+    c = by_id["c"]
+    assert c.status == "fail"
+    assert c.summary.pass_count == 0
+    assert c.summary.total_attempts == 3
+    assert c.summary.pass_rate == 0.0
+    assert len(c.summary.distinct_output_hashes) == 3
+    assert c.summary.latency_median_ms == 15.0
+
+    # Round-trip save & load preserves v2 structure exactly.
+    path = tmp_path / "v2.json"
+    save_run(result, path)
+    loaded = load_run(path)
+    assert loaded == result
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    assert raw["format"] == "modeldiff.run/v2"
+    assert raw["repeat"] == 3
+
+
+def test_repeat_passing_with_distinct_outputs_stays_pass():
+    suite = parse_suite({"suite": "s", "cases": [{"id": "j", "type": "json", "input": "x"}]})
+    provider = ScriptedProvider({"j": ['{"a": 1}', '{"a": 2}', '{"a": 3}']})
+    result = run_suite(suite, config(), provider, repeat=3)
+    j = result.by_id()["j"]
+    assert j.status == "pass"
+    assert j.summary.pass_count == 3
+    assert j.summary.total_attempts == 3
+    assert len(j.summary.distinct_output_hashes) == 3
+
+
+def test_repeat_provider_error_does_not_abort_remaining_attempts():
+    suite = parse_suite(
+        {"suite": "s", "cases": [{"id": "a", "type": "exact", "input": "x", "expected": "yes"}]}
+    )
+    provider = ScriptedProvider({"a": [("yes", 10.0), ProviderError("timeout"), ("yes", 30.0)]})
+    result = run_suite(suite, config(), provider, repeat=3)
+    a = result.by_id()["a"]
+    assert [att.status for att in a.attempts] == ["pass", "error", "pass"]
+    assert a.summary.pass_count == 2
+    assert a.summary.total_attempts == 3
+    assert a.summary.latency_min_ms == 10.0
+    assert a.summary.latency_median_ms == 20.0
+    assert a.summary.latency_max_ms == 30.0
+    assert a.status == "fail"
+    assert a.error == "timeout"
+
+
+def test_repeat_all_provider_errors_sets_error_status_and_null_latency():
+    suite = parse_suite(
+        {"suite": "s", "cases": [{"id": "a", "type": "exact", "input": "x", "expected": "yes"}]}
+    )
+    provider = ScriptedProvider({"a": [ProviderError("down"), ProviderError("down")]})
+    result = run_suite(suite, config(), provider, repeat=2)
+    a = result.by_id()["a"]
+    assert a.status == "error"
+    assert a.summary.pass_count == 0
+    assert a.summary.total_attempts == 2
+    assert a.summary.latency_min_ms is None
+    assert a.summary.latency_median_ms is None
+    assert a.summary.latency_max_ms is None
+    assert a.duration_ms is None
+    assert a.duration_source is None
+
+
+@pytest.mark.parametrize(
+    ("mode", "has_output", "has_hash"),
+    [("full", True, True), ("hash", False, True), ("none", False, False)],
+)
+def test_repeat_respects_capture_modes(mode, has_output, has_hash):
+    suite = parse_suite(
+        {"suite": "s", "cases": [{"id": "a", "type": "exact", "input": "x", "expected": "yes"}]}
+    )
+    provider = ScriptedProvider({"a": ["yes", "yes"]})
+    result = run_suite(suite, config(capture_output=mode), provider, repeat=2)
+    a = result.by_id()["a"]
+    assert all((att.output is not None) == has_output for att in a.attempts)
+    assert all((att.output_sha256 is not None) == has_hash for att in a.attempts)
+    assert len(a.summary.distinct_output_hashes) == (1 if has_hash else 0)
+
+
+def test_normalize_to_v2_upcasts_v1_run_in_memory():
+    v1 = run({"a": "yes", "b": "neg", "c": "{}"}, latency={"a": 12.5, "b": 25.0})
+    # Simulate an errored case with no latency.
+    v1.results[2].status = "error"
+    v1.results[2].duration_ms = None
+    v1.results[2].output_sha256 = None
+
+    v2 = normalize_to_v2(v1)
+    assert v2.format == RESULT_FORMAT_V2
+    assert v2.repeat == 1
+
+    a = v2.by_id()["a"]
+    assert len(a.attempts) == 1
+    assert a.summary.total_attempts == 1
+    assert a.summary.pass_count == 1
+    assert a.summary.pass_rate == 1.0
+    assert (a.summary.latency_min_ms, a.summary.latency_median_ms, a.summary.latency_max_ms) == (
+        12.5,
+        12.5,
+        12.5,
+    )
+
+    b = v2.by_id()["b"]
+    assert b.summary.total_attempts == 1
+    assert b.summary.pass_count == 0
+    assert b.summary.pass_rate == 0.0
+    assert (b.summary.latency_min_ms, b.summary.latency_median_ms, b.summary.latency_max_ms) == (
+        25.0,
+        25.0,
+        25.0,
+    )
+
+    c = v2.by_id()["c"]
+    assert c.summary.pass_count == 0
+    assert c.summary.distinct_output_hashes == []
+    assert c.summary.latency_median_ms is None
+
+    # Calling normalize_to_v2 on an already-v2 run returns it as-is.
+    assert normalize_to_v2(v2) is v2
+
+
+def test_v2_schema_rejects_invalid_repeat_and_summary():
+    result = run_suite(
+        SUITE,
+        config(),
+        ScriptedProvider({"a": ["yes", "yes"], "b": ["pos", "pos"], "c": ["{}", "{}"]}),
+        repeat=2,
+    )
+    bad_repeat = result.to_dict()
+    bad_repeat["repeat"] = 0
+    with pytest.raises(ValidationError, match="repeat"):
+        RunResult.from_dict(bad_repeat)
+
+    bad_summary = result.to_dict()
+    bad_summary["results"][0]["summary"]["pass_rate"] = 1.5
+    with pytest.raises(ValidationError, match="pass_rate"):
+        RunResult.from_dict(bad_summary)
 
 
 def test_invalid_case_hash_is_rejected():

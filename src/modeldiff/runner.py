@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import platform
+import statistics
 import time
 from datetime import UTC, datetime
 from typing import Any
@@ -14,7 +15,14 @@ from modeldiff.checks import evaluate
 from modeldiff.config import RunConfig
 from modeldiff.errors import ProviderError
 from modeldiff.providers import Provider
-from modeldiff.results import CaseResult, RunResult
+from modeldiff.results import (
+    RESULT_FORMAT,
+    RESULT_FORMAT_V2,
+    CaseAttempt,
+    CaseResult,
+    CaseSummary,
+    RunResult,
+)
 
 try:  # Optional: per-case process memory needs psutil (`pip install openwave-modeldiff[memory]`).
     import psutil
@@ -32,28 +40,23 @@ def _process_rss() -> int | None:
     return psutil.Process().memory_info().rss
 
 
-def run_case(
+def _run_attempt(
     case: TestCase,
     provider: Provider,
     capture_output: str = "full",
     enforce_performance: bool = False,
-) -> CaseResult:
+) -> CaseAttempt:
     timestamp = _now()
     rss_before = _process_rss()
     start = time.perf_counter()
     try:
         response = provider.generate(case)
     except ProviderError as exc:
-        return CaseResult(
-            case_id=case.id,
-            type=case.type,
+        return CaseAttempt(
             status="error",
             timestamp=timestamp,
             reason="provider error",
             error=str(exc),
-            tags=list(case.tags),
-            must_pass=case.must_pass,
-            case_sha256=case.sha256,
         )
     elapsed_ms = (time.perf_counter() - start) * 1000
     rss_after = _process_rss()
@@ -85,9 +88,7 @@ def run_case(
         if enforce_performance and status == "pass":
             status, reason = "fail", message
 
-    return CaseResult(
-        case_id=case.id,
-        type=case.type,
+    return CaseAttempt(
         status=status,
         timestamp=timestamp,
         reason=reason,
@@ -104,9 +105,106 @@ def run_case(
         warnings=warnings,
         error=error,
         provider_metadata=response.metadata,
+    )
+
+
+def _summarize_attempts(attempts: list[CaseAttempt]) -> CaseSummary:
+    total_attempts = len(attempts)
+    pass_count = sum(1 for a in attempts if a.status == "pass")
+    distinct_hashes = list(
+        dict.fromkeys(a.output_sha256 for a in attempts if a.output_sha256 is not None)
+    )
+    latencies = [a.duration_ms for a in attempts if a.duration_ms is not None]
+    if latencies:
+        latency_min_ms = min(latencies)
+        latency_median_ms = float(statistics.median(latencies))
+        latency_max_ms = max(latencies)
+    else:
+        latency_min_ms = latency_median_ms = latency_max_ms = None
+    return CaseSummary(
+        pass_count=pass_count,
+        total_attempts=total_attempts,
+        pass_rate=pass_count / total_attempts,
+        distinct_output_hashes=distinct_hashes,
+        latency_min_ms=latency_min_ms,
+        latency_median_ms=latency_median_ms,
+        latency_max_ms=latency_max_ms,
+    )
+
+
+def run_case(
+    case: TestCase,
+    provider: Provider,
+    capture_output: str = "full",
+    enforce_performance: bool = False,
+    repeat: int = 1,
+) -> CaseResult:
+    if repeat < 1:
+        raise ValueError(f"repeat must be >= 1, got {repeat}")
+    if repeat == 1:
+        attempt = _run_attempt(case, provider, capture_output, enforce_performance)
+        return CaseResult(
+            case_id=case.id,
+            type=case.type,
+            status=attempt.status,
+            timestamp=attempt.timestamp,
+            reason=attempt.reason,
+            output=attempt.output,
+            output_sha256=attempt.output_sha256,
+            duration_ms=attempt.duration_ms,
+            duration_source=attempt.duration_source,
+            memory=attempt.memory,
+            details=attempt.details,
+            warnings=attempt.warnings,
+            error=attempt.error,
+            provider_metadata=attempt.provider_metadata,
+            tags=list(case.tags),
+            must_pass=case.must_pass,
+            case_sha256=case.sha256,
+        )
+
+    attempts = [
+        _run_attempt(case, provider, capture_output, enforce_performance) for _ in range(repeat)
+    ]
+    summary = _summarize_attempts(attempts)
+    if summary.pass_count == summary.total_attempts:
+        status = "pass"
+    elif all(a.status == "error" for a in attempts):
+        status = "error"
+    else:
+        status = "fail"
+
+    first = attempts[0]
+    first_non_pass = next((a for a in attempts if a.status != "pass"), None)
+    sources = {a.duration_source for a in attempts if a.duration_source is not None}
+    if len(sources) == 1:
+        duration_source: str | None = next(iter(sources))
+    elif len(sources) > 1:
+        duration_source = "mixed"
+    else:
+        duration_source = None
+
+    warnings = list(dict.fromkeys(w for a in attempts for w in a.warnings))
+    return CaseResult(
+        case_id=case.id,
+        type=case.type,
+        status=status,
+        timestamp=first.timestamp,
+        reason=first_non_pass.reason if first_non_pass is not None else None,
+        output=first.output,
+        output_sha256=first.output_sha256,
+        duration_ms=summary.latency_median_ms,
+        duration_source=duration_source,
+        memory=first.memory,
+        details=dict(first.details),
+        warnings=warnings,
+        error=first_non_pass.error if first_non_pass is not None else None,
+        provider_metadata=dict(first.provider_metadata),
         tags=list(case.tags),
         must_pass=case.must_pass,
         case_sha256=case.sha256,
+        attempts=attempts,
+        summary=summary,
     )
 
 
@@ -124,10 +222,14 @@ def run_suite(
     config: RunConfig,
     provider: Provider,
     enforce_performance: bool = False,
+    repeat: int = 1,
 ) -> RunResult:
+    if repeat < 1:
+        raise ValueError(f"repeat must be >= 1, got {repeat}")
     started = _now()
     results = [
-        run_case(case, provider, config.capture_output, enforce_performance) for case in suite.cases
+        run_case(case, provider, config.capture_output, enforce_performance, repeat=repeat)
+        for case in suite.cases
     ]
     return RunResult(
         suite=suite.name,
@@ -139,4 +241,6 @@ def run_suite(
         finished_at=_now(),
         results=results,
         unavailable_metrics=[] if psutil is not None else ["memory"],
+        format=RESULT_FORMAT_V2 if repeat > 1 else RESULT_FORMAT,
+        repeat=repeat if repeat > 1 else None,
     )

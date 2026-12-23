@@ -225,7 +225,9 @@ def cmd_run(args: argparse.Namespace) -> int:
                 + ", ".join(sorted(unknown_ids)),
                 file=sys.stderr,
             )
-    run = run_suite(suite, config, provider, enforce_performance=args.enforce_performance)
+    run = run_suite(
+        suite, config, provider, enforce_performance=args.enforce_performance, repeat=args.repeat
+    )
     save_run(run, args.output)
     print(render_run(run, "text"))
     print(f"Results written to {args.output}")
@@ -314,6 +316,13 @@ def build_parser() -> argparse.ArgumentParser:
         help="fail cases that exceed performance.max_latency_ms (default: warn only)",
     )
     p.add_argument(
+        "--repeat",
+        type=int,
+        default=1,
+        metavar="N",
+        help="run each case N times and write modeldiff.run/v2 when N > 1 (default: 1)",
+    )
+    p.add_argument(
         "--fail-on-failure", action="store_true", help="exit 1 if any case fails or errors"
     )
     p.set_defaults(func=cmd_run)
@@ -384,6 +393,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     _reconfigure_streams()
     parser = build_parser()
     args = parser.parse_args(argv)
+    if getattr(args, "repeat", 1) < 1:
+        parser.error("--repeat must be >= 1")
     if getattr(args, "latency_threshold", None) is not None and args.latency_threshold < 0:
         parser.error("--latency-threshold must be >= 0")
     if getattr(args, "fail_on_latency", False) and args.latency_threshold is None:
