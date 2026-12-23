@@ -474,11 +474,63 @@ def test_v2_regression_includes_flaky_baselines_and_stable_to_flaky():
     assert "pass (3/3) -> fail (2/3)" in md
 
     data = json.loads(render_comparison(comp, "json"))
-    assert data["summary"]["flaky"] == 3
+    assert data["summary"]["flaky"] == 0
+    assert data["summary"]["flaky_cases"] == 3
     by_id = {c["case_id"]: c for c in data["cases"]}
     assert by_id["stable-to-flaky"]["baseline_pass_count"] == 3
     assert by_id["stable-to-flaky"]["candidate_pass_count"] == 2
     assert by_id["stable-to-flaky"]["flaky"] is True
+
+
+def test_v2_same_or_improved_partial_pass_is_categorized_flaky():
+    base = make_v2_run(
+        "b",
+        v2_case("still-flaky", 2, 3, ["h1", "h2"]),
+        v2_case("still-flaky-diff", 2, 3, ["h1", "h2"]),
+        v2_case("zero-to-one", 0, 3, ["h1"], reason="all failed"),
+    )
+    cand = make_v2_run(
+        "c",
+        v2_case("still-flaky", 2, 3, ["h1", "h2"], reason="failed once"),
+        v2_case("still-flaky-diff", 2, 3, ["h3", "h4"], reason="failed once"),
+        v2_case("zero-to-one", 1, 3, ["h1", "h2"], reason="failed twice"),
+    )
+    comp = compare_runs(base, cand)
+    cats = {c.case_id: c.category for c in comp.cases}
+    assert cats == {
+        "still-flaky": "flaky",
+        "still-flaky-diff": "flaky",
+        "zero-to-one": "flaky",
+    }
+    assert comp.counts()["unchanged_pass"] == 0
+    assert comp.counts()["fixed"] == 0
+    assert comp.counts()["flaky"] == 3
+    assert comp.behavior_changes == []
+    assert all(c.flaky for c in comp.cases)
+
+    data = json.loads(render_comparison(comp, "json"))
+    assert data["summary"]["flaky"] == 3
+    assert data["summary"]["flaky_cases"] == 3
+    assert data["summary"]["unchanged_pass"] == 0
+    assert data["summary"]["fixed"] == 0
+    assert data["summary"]["behavior_changes"] == 0
+
+    text = render_comparison(comp, "text")
+    assert "3 flaky" in text
+    assert "Passing with changed output" not in text
+
+    md = render_comparison(comp, "markdown")
+    assert "flaky [flaky]" in md
+
+
+def test_render_run_shows_pass_count_for_repeated_failures():
+    run = make_v2_run(
+        "cfg",
+        v2_case("ok", 3, 3, ["h1"]),
+        v2_case("flaky", 2, 3, ["h1", "h2"], reason="missed once"),
+    )
+    assert "FAIL (2/3) flaky [exact]: missed once" in render_run(run, "text")
+    assert "| `flaky` | exact | fail (2/3) | missed once |" in render_run(run, "markdown")
 
 
 def test_v2_all_passing_distinct_outputs_is_not_flaky():

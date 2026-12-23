@@ -578,6 +578,7 @@ The test suite uses fixtures and mocks only. It does not download models or make
 - One live provider (Ollama, `/api/generate`, single-turn prompts). Chat-style message lists and native tool-call responses are not sent or parsed from the provider. `tool_call` checks evaluate the output text.
 - Cases run sequentially. There is no parallelism across cases.
 - Memory measurement covers the ModelDiff process only.
+- Latency measurements from a single run are noisy; pass `--repeat N` to compare median latency across repeated attempts.
 
 ## Roadmap
 

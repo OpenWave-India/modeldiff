@@ -22,6 +22,7 @@ from modeldiff.results import CaseResult, RunResult, normalize_to_v2
 CATEGORIES = (
     "regression",
     "fixed",
+    "flaky",
     "still_failing",
     "unchanged_pass",
     "missing_in_candidate",
@@ -139,7 +140,7 @@ class Comparison:
             "output_changed": sum(1 for c in self.cases if c.output_changed),
             "behavior_changes": len(self.behavior_changes),
             "label_changes": len(self.label_changes),
-            "flaky": len(self.flaky_cases),
+            "flaky_cases": len(self.flaky_cases),
             "slowdowns": len(self.slowdowns),
         }
         for case_dict, case in zip(data["cases"], self.cases, strict=True):
@@ -201,13 +202,13 @@ def _category(base: CaseResult | None, cand: CaseResult | None) -> str:
         if base.status == "pass":
             return "unchanged_pass" if cand.status == "pass" else "regression"
         return "fixed" if cand.status == "pass" else "still_failing"
-    if base_s.pass_count > 0:
-        if cand_s.pass_rate < base_s.pass_rate:
-            return "regression"
-        if cand_s.pass_count == cand_s.total_attempts and base_s.pass_count < base_s.total_attempts:
-            return "fixed"
-        return "unchanged_pass"
-    return "fixed" if cand_s.pass_count > 0 else "still_failing"
+    if cand_s.pass_count == cand_s.total_attempts:
+        return "unchanged_pass" if base_s.pass_count == base_s.total_attempts else "fixed"
+    if base_s.pass_count > 0 and cand_s.pass_rate < base_s.pass_rate:
+        return "regression"
+    if cand_s.pass_count > 0:
+        return "flaky"
+    return "still_failing"
 
 
 def _output_changed(base: CaseResult, cand: CaseResult) -> bool | None:

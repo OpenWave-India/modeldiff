@@ -41,16 +41,23 @@ def render_run(run: RunResult, fmt: str = "text") -> str:
         lines = [f"# ModelDiff run: {run.suite} @ `{run.config_id}`", "", header, ""]
         if problems:
             lines += ["| Case | Type | Status | Reason |", "| --- | --- | --- | --- |"]
-            lines += [
-                f"| `{r.case_id}` | {r.type} | {r.status} | {_md_cell(_short(r.reason or r.error))} |"
-                for r in problems
-            ]
+            for r in problems:
+                status_label = r.status
+                if r.summary is not None and r.summary.total_attempts > 1:
+                    status_label = (
+                        f"{status_label} ({r.summary.pass_count}/{r.summary.total_attempts})"
+                    )
+                lines.append(
+                    f"| `{r.case_id}` | {r.type} | {status_label} "
+                    f"| {_md_cell(_short(r.reason or r.error))} |"
+                )
         return "\n".join(lines)
     lines = [header]
     for r in problems:
-        lines.append(
-            f"  {r.status.upper():5} {r.case_id} [{r.type}]: {_short(r.reason or r.error)}"
-        )
+        status_label = r.status.upper()
+        if r.summary is not None and r.summary.total_attempts > 1:
+            status_label = f"{status_label} ({r.summary.pass_count}/{r.summary.total_attempts})"
+        lines.append(f"  {status_label:5} {r.case_id} [{r.type}]: {_short(r.reason or r.error)}")
     for r in run.results:
         for w in r.warnings:
             lines.append(f"  WARN  {r.case_id}: {w}")
@@ -70,8 +77,8 @@ def _summary_line(comp: Comparison) -> str:
         f"{c['still_failing']} still failing, {c['unchanged_pass']} passing in both, "
         f"{len(comp.behavior_changes)} passing with changed output"
     )
-    if comp.flaky_cases:
-        line += f", {len(comp.flaky_cases)} flaky"
+    if c["flaky"]:
+        line += f", {c['flaky']} flaky"
     return line
 
 
@@ -241,6 +248,7 @@ def _render_markdown(comp: Comparison) -> str:
             (
                 "regression",
                 "fixed",
+                "flaky",
                 "still_failing",
                 "missing_in_candidate",
                 "missing_in_baseline",
