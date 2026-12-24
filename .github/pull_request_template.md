@@ -8,6 +8,7 @@
 
 ## Checklist
 
+- [ ] The issue was assigned to me before I started
 - [ ] `pytest` passes locally
 - [ ] `ruff check` and `ruff format --check` pass
 - [ ] New behavior has tests that assert on outcomes, and bug fixes include a test that fails without the fix
