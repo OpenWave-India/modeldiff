@@ -1,0 +1,18 @@
+# Optional: generate outputs with a local OpenAI-compatible server
+# (llama.cpp llama-server, vLLM, or LM Studio) instead of replaying.
+# Default base_url values:
+#   llama.cpp: http://localhost:8080/v1
+#   vLLM:      http://localhost:8000/v1
+#   LM Studio: http://localhost:1234/v1
+id: llamacpp-q4
+provider: openai_compatible
+base_url: http://localhost:8080/v1
+model: local-model
+options:
+  temperature: 0
+  seed: 42
+timeout_s: 120
+capture_output: full
+# system: "You are a concise assistant."
+# api_key_env: LOCAL_LLM_API_KEY
+

@@ -49,7 +49,7 @@ Ordinary unit tests do not cover these cases well, because the "code" that chang
 - **Latency comparison** with an opt-in threshold. Slowdowns are reported but do not fail the build unless you ask them to.
 - **Repeated runs (`--repeat N`).** Run each case `N` times to separate flakiness and latency noise from real changes. When `--repeat 1` (the default), ModelDiff keeps writing `modeldiff.run/v1` unchanged. When `--repeat > 1`, it writes `modeldiff.run/v2` with per-attempt `attempts` and a per-case `summary` (`pass_count`, `total_attempts`, `pass_rate`, `distinct_output_hashes`, `latency_min_ms`, `latency_median_ms`, `latency_max_ms`). `compare` loads both `v1` and `v2` seamlessly (upcasting `v1` runs in memory as 1-attempt `v2`), treats any drop in pass rate as a regression (including flaky baselines such as `2/3 -> 0/3` or `3/3 -> 2/3`), uses `"flaky"` only for cases that both pass and fail across attempts, keeps all-passing cases with differing outputs under `"Passing with changed output"` with a distinct-output count note, and compares **median latency**.
 - **Optional process memory** measurement via `psutil`, clearly labelled as ModelDiff's own process.
-- **Two providers.** `replay` serves recorded outputs and needs no model; `ollama` calls a local Ollama server using only the standard library.
+- **Three providers.** `replay` serves recorded outputs and needs no model; `ollama` calls a local Ollama server; `openai_compatible` calls local OpenAI-compatible servers (llama.cpp, vLLM, LM Studio) — all using only the standard library.
 - **CI-friendly CLI** with stable exit codes.
 
 What ModelDiff does **not** do: it does not judge semantic correctness, factuality, or hallucination. A case passes or fails only according to its explicit criterion. When an output changes but the criterion is still met, ModelDiff reports a behavior change for you to review, not a regression.
@@ -402,6 +402,36 @@ The adapter calls `POST /api/generate` with `stream: false`. Token counts and du
 
 To compare two quantizations, point two configs at two model tags, run both, and compare the result files. Set a fixed `seed` and `temperature: 0` to reduce run-to-run variation. Even so, some runtimes are not bit-for-bit deterministic, so run a config against itself to see how much noise to expect.
 
+### OpenAI-compatible servers (llama.cpp, vLLM, LM Studio)
+
+Use `provider: openai_compatible` to test any local server that exposes `POST /chat/completions`:
+
+| Server | Default `base_url` |
+| --- | --- |
+| [llama.cpp](https://github.com/ggml-org/llama.cpp) (`llama-server`) | `http://localhost:8080/v1` |
+| [vLLM](https://github.com/vllm-project/vllm) | `http://localhost:8000/v1` |
+| [LM Studio](https://lmstudio.ai) | `http://localhost:1234/v1` |
+
+```yaml
+# examples/openai_compatible/llamacpp-q4.yaml
+id: llamacpp-q4
+provider: openai_compatible
+base_url: http://localhost:8080/v1
+model: local-model
+options:
+  temperature: 0
+  seed: 42
+timeout_s: 120
+# system: "You are ..."               # optional system prompt
+# api_key_env: LOCAL_LLM_API_KEY      # optional env var for Bearer auth
+```
+
+```bash
+modeldiff run my-suite.yaml --config examples/openai_compatible/llamacpp-q4.yaml --output out/llamacpp.json
+```
+
+The adapter calls `POST {base_url}/chat/completions` with `model`, `messages` (prepending a `system` message only when `system` is set), and unpacked `options` (case `generation` overrides config `options`, without overwriting `model` or `messages`). Token counts from `usage` (`prompt_tokens`, `completion_tokens`, `total_tokens`) and `model` are stored in each case's `provider_metadata` when reported. When `api_key_env` is omitted, no `Authorization` header is sent; when set, ModelDiff reads the key from that environment variable and never records its value in results, metadata, or error messages.
+
 ## Must-pass release cases
 
 Mark a case with `must_pass: true` when passing it is a release promise:
@@ -551,7 +581,7 @@ src/modeldiff/
   cases.py      load and validate suite files (YAML/JSON + JSON Schema)
   checks.py     the six check types and the custom check registry
   config.py     run config files, secret redaction
-  providers.py  replay and Ollama providers
+  providers.py  replay, Ollama, and OpenAI-compatible providers
   runner.py     run a suite with a provider; timing and memory
   results.py    result records and the modeldiff.run/v1 file format
   compare.py    baseline vs candidate comparison
@@ -575,7 +605,7 @@ The test suite uses fixtures and mocks only. It does not download models or make
 ## Limitations
 
 - No semantic or similarity scoring. A changed output that still meets its criterion is reported for review, not judged.
-- One live provider (Ollama, `/api/generate`, single-turn prompts). Chat-style message lists and native tool-call responses are not sent or parsed from the provider. `tool_call` checks evaluate the output text.
+- Live providers (`ollama` via `/api/generate` and `openai_compatible` via `/chat/completions`) send single-turn prompts. Chat-style message lists and native tool-call responses are not sent or parsed from the provider. `tool_call` checks evaluate the output text.
 - Cases run sequentially. There is no parallelism across cases.
 - Memory measurement covers the ModelDiff process only.
 - Latency measurements from a single run are noisy; pass `--repeat N` to compare median latency across repeated attempts.
@@ -585,7 +615,7 @@ The test suite uses fixtures and mocks only. It does not download models or make
 These are ideas, not commitments. See the issue tracker for what is being worked on.
 
 - Repeated runs per case, with variance reported, to separate noise from change.
-- A chat/messages input format and a provider for OpenAI-compatible local servers (llama.cpp, vLLM, LM Studio).
+- A chat/messages input format.
 
 ## Contributing
 
