@@ -13,6 +13,7 @@ A provider turns a test case into a model output. Three are included:
 
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import urllib.error
@@ -255,7 +256,7 @@ class OpenAICompatibleProvider:
             raise ProviderError(
                 f"OpenAI-compatible server returned HTTP {exc.code}: {detail}"
             ) from None
-        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+        except (urllib.error.URLError, http.client.HTTPException, TimeoutError, OSError) as exc:
             reason = str(getattr(exc, "reason", exc))
             if api_key:
                 reason = reason.replace(api_key, "<redacted>")
@@ -279,12 +280,13 @@ class OpenAICompatibleProvider:
         messages.append({"role": "user", "content": case.input})
 
         # Case-level generation settings override the config's options, while
-        # model and messages cannot be clobbered by either mapping.
+        # model, messages, and stream cannot be clobbered by either mapping.
         merged_options = {**self.options, **case.generation}
         payload: dict[str, Any] = {
             **merged_options,
             "model": self.model,
             "messages": messages,
+            "stream": False,
         }
         data = self._post("/chat/completions", payload)
 

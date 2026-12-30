@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import http.client
 import io
 import json
 import urllib.error
@@ -342,6 +343,7 @@ def test_openai_compatible_happy_path_no_system_no_auth(monkeypatch):
     assert seen["body"] == {
         "model": "local-model",
         "messages": [{"role": "user", "content": "Say hi"}],
+        "stream": False,
         "temperature": 0.5,  # case generation overrides config
         "seed": 42,
     }
@@ -366,7 +368,7 @@ def test_openai_compatible_system_prompt_and_no_clobber(monkeypatch):
     provider = OpenAICompatibleProvider(
         model="safe-model",
         base_url="http://localhost:8000/v1",
-        options={"model": "evil-opt-model", "messages": [], "top_p": 0.9},
+        options={"model": "evil-opt-model", "messages": [], "stream": True, "top_p": 0.9},
         system="Answer in one word.",
     )
     response = provider.generate(case)
@@ -379,6 +381,7 @@ def test_openai_compatible_system_prompt_and_no_clobber(monkeypatch):
             {"role": "system", "content": "Answer in one word."},
             {"role": "user", "content": "Ping"},
         ],
+        "stream": False,
         "top_p": 0.9,
     }
 
@@ -503,6 +506,19 @@ def test_openai_compatible_network_errors(monkeypatch, error):
 
     monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
     with pytest.raises(ProviderError, match="could not reach OpenAI-compatible server"):
+        OpenAICompatibleProvider("m", "http://localhost:8080/v1").generate(CASE)
+
+
+def test_openai_compatible_incomplete_read(monkeypatch):
+    class TruncatedResponse(FakeResponse):
+        def read(self, *args, **kwargs):
+            raise http.client.IncompleteRead(b'{"choices":')
+
+    monkeypatch.setattr("urllib.request.urlopen", lambda request, timeout: TruncatedResponse())
+    with pytest.raises(
+        ProviderError,
+        match=r"could not reach OpenAI-compatible server.*IncompleteRead",
+    ):
         OpenAICompatibleProvider("m", "http://localhost:8080/v1").generate(CASE)
 
 
