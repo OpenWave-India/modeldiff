@@ -659,6 +659,7 @@ Thanks to everyone who has contributed to ModelDiff. Contributors are added here
     </tr>
     <tr>
       <td align="center" valign="top" width="14.28%"><a href="https://github.com/PrachiBhardwaj808"><img src="https://avatars.githubusercontent.com/u/220292512?v=4?s=80" width="80px;" alt="Prachi Bhardwaj"/><br /><sub><b>Prachi Bhardwaj</b></sub></a><br /><a href="https://github.com/OpenWave-India/modeldiff/commits?author=PrachiBhardwaj808" title="Code">💻</a> <a href="https://github.com/OpenWave-India/modeldiff/commits?author=PrachiBhardwaj808" title="Tests">⚠️</a> <a href="https://github.com/OpenWave-India/modeldiff/commits?author=PrachiBhardwaj808" title="Documentation">📖</a></td>
+      <td align="center" valign="top" width="14.28%"><a href="https://github.com/SanishDalvi"><img src="https://avatars.githubusercontent.com/u/308582731?v=4?s=80" width="80px;" alt="Sanish Santosh Dalvi"/><br /><sub><b>Sanish Santosh Dalvi</b></sub></a><br /><a href="https://github.com/OpenWave-India/modeldiff/commits?author=SanishDalvi" title="Code">💻</a> <a href="https://github.com/OpenWave-India/modeldiff/commits?author=SanishDalvi" title="Tests">⚠️</a> <a href="https://github.com/OpenWave-India/modeldiff/commits?author=SanishDalvi" title="Documentation">📖</a></td>
     </tr>
   </tbody>
 </table>
