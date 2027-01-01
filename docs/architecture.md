@@ -14,7 +14,7 @@ config.yaml ┘                                       ├─> compare ──> re
 | `cases.py` | Read YAML/JSON, validate suite structure, build `Suite`/`TestCase`, compute the suite hash | `checks.validate_case` |
 | `checks.py` | Per-type validation of case definitions, evaluation of outputs, custom check registry | `cases.TestCase` |
 | `config.py` | Validate run configs, redact secret-looking keys | `cases.read_document` |
-| `providers.py` | Turn a case into an output (`replay`, `ollama`) | `config`, `cases` |
+| `providers.py` | Turn a case into an output (`replay`, `ollama`, `openai_compatible`) | `config`, `cases` |
 | `runner.py` | Run every case, time it, evaluate it, build a `RunResult` | `checks`, `providers`, `results` |
 | `results.py` | `CaseResult`/`RunResult`, the `modeldiff.run/v1` file format and its validation | none |
 | `compare.py` | Match two runs by case ID and classify each case | `results` |

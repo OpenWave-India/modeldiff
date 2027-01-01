@@ -119,19 +119,20 @@ A configuration describes one side of a comparison and selects the provider used
 | Field | Type | Required? | Meaning |
 | --- | --- | --- | --- |
 | `id` | string | Yes | Identifier for this run configuration. Must start with a letter or digit; remaining characters may be letters, digits, `.`, `_`, `:`, or `-`. |
-| `provider` | string enum | Yes | Provider to use: `replay` or `ollama`. |
+| `provider` | string enum | Yes | Provider to use: `replay`, `ollama`, or `openai_compatible`. |
 | `description` | string | No | Human-readable description. |
 | `capture_output` | string enum | No | Output capture mode: `full`, `hash`, or `none`. Defaults to `full`. |
 | `metadata` | object | No | User-supplied metadata. |
 | `outputs` | non-empty string | Conditional | Path to the recorded-output file. Required when `provider` is `replay`. |
-| `model` | non-empty string | Conditional | Ollama model name. Required when `provider` is `ollama`. |
-| `base_url` | string | No | Ollama server URL. Must begin with `http://` or `https://`. |
-| `options` | object | No | Ollama generation options. |
+| `model` | non-empty string | Conditional | Model name. Required when `provider` is `ollama` or `openai_compatible`. |
+| `base_url` | string | Conditional | Server URL. Must begin with `http://` or `https://`. Required for `openai_compatible`; optional for `ollama`. |
+| `options` | object | No | Provider generation options. |
 | `format` | any value | No | Optional format value passed to Ollama. |
-| `system` | string | No | Optional system prompt passed to Ollama. |
-| `timeout_s` | number greater than zero | No | Ollama request timeout in seconds. |
+| `system` | string | No | Optional system prompt passed to Ollama or `openai_compatible`. |
+| `timeout_s` | number greater than zero | No | Request timeout in seconds. |
+| `api_key_env` | non-empty string | No | Optional environment variable name holding a Bearer token for `openai_compatible`. Redacted in recorded configs. |
 
-Unknown configuration fields are rejected. The configuration schema requires `outputs` for replay and `model` for Ollama. Other Ollama settings are optional.
+Unknown configuration fields are rejected. The configuration schema requires `outputs` for replay, `model` for Ollama, and both `model` and `base_url` for `openai_compatible`. Other provider settings are optional.
 
 Paths for recorded outputs are resolved relative to the configuration file's directory.
 

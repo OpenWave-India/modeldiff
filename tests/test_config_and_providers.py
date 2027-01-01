@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import http.client
 import io
 import json
 import urllib.error
@@ -9,7 +10,12 @@ import pytest
 from modeldiff.cases import TestCase
 from modeldiff.config import load_config, parse_config
 from modeldiff.errors import ProviderError, ValidationError
-from modeldiff.providers import OllamaProvider, ReplayProvider, build_provider
+from modeldiff.providers import (
+    OllamaProvider,
+    OpenAICompatibleProvider,
+    ReplayProvider,
+    build_provider,
+)
 
 CASE = TestCase(
     id="c1", type="exact", input="Say hi", expected="hi", generation={"temperature": 0.5}
@@ -33,6 +39,43 @@ def test_replay_config_resolves_outputs_relative_to_config(write_yaml, write_jso
     [
         ({"id": "x", "provider": "replay"}, "'outputs' is a required property"),
         ({"id": "x", "provider": "ollama"}, "'model' is a required property"),
+        (
+            {"id": "x", "provider": "openai_compatible", "model": "m"},
+            "'base_url' is a required property",
+        ),
+        (
+            {"id": "x", "provider": "openai_compatible", "base_url": "http://localhost:8080/v1"},
+            "'model' is a required property",
+        ),
+        (
+            {
+                "id": "x",
+                "provider": "openai_compatible",
+                "model": "m",
+                "base_url": "localhost:8080/v1",
+            },
+            "base_url",
+        ),
+        (
+            {
+                "id": "x",
+                "provider": "openai_compatible",
+                "model": "m",
+                "base_url": "http://localhost:8080/v1",
+                "api_key_env": "",
+            },
+            "api_key_env",
+        ),
+        (
+            {
+                "id": "x",
+                "provider": "openai_compatible",
+                "model": "m",
+                "base_url": "http://localhost:8080/v1",
+                "api_key_env": "   ",
+            },
+            "api_key_env",
+        ),
         ({"id": "x", "provider": "openai", "model": "m"}, "provider"),
         (
             {"id": "x", "provider": "replay", "outputs": "o.json", "modle": "m"},
@@ -210,4 +253,300 @@ def test_ollama_describe_tolerates_missing_server(monkeypatch):
         "provider": "ollama",
         "model": "m",
         "base_url": "http://localhost:11434",
+    }
+
+
+# --- openai_compatible (mocked; no server or model needed) -------------------
+
+
+def test_openai_compatible_build_provider_from_config():
+    cfg = parse_config(
+        {
+            "id": "llamacpp-q4",
+            "provider": "openai_compatible",
+            "base_url": "http://localhost:8080/v1/",
+            "model": "local-model",
+            "options": {"temperature": 0, "seed": 42},
+            "system": "Be concise.",
+            "timeout_s": 30,
+            "api_key_env": "LOCAL_LLM_API_KEY",
+        }
+    )
+    provider = build_provider(cfg)
+    assert isinstance(provider, OpenAICompatibleProvider)
+    assert provider.name == "openai_compatible"
+    assert provider.model == "local-model"
+    assert provider.base_url == "http://localhost:8080/v1"
+    assert provider.options == {"temperature": 0, "seed": 42}
+    assert provider.system == "Be concise."
+    assert provider.timeout_s == 30
+    assert provider.api_key_env == "LOCAL_LLM_API_KEY"
+    assert "api_key_env" not in provider.describe()
+    assert cfg.public_dict()["api_key_env"] == "<redacted>"
+
+
+def test_openai_compatible_build_provider_minimal_defaults():
+    cfg = parse_config(
+        {
+            "id": "minimal",
+            "provider": "openai_compatible",
+            "base_url": "http://localhost:8080/v1",
+            "model": "local-model",
+        }
+    )
+    provider = build_provider(cfg)
+    assert isinstance(provider, OpenAICompatibleProvider)
+    assert provider.timeout_s == 120.0
+    assert provider.options == {}
+    assert provider.system is None
+    assert provider.api_key_env is None
+
+
+def test_openai_compatible_happy_path_no_system_no_auth(monkeypatch):
+    seen = {}
+
+    def fake_urlopen(request, timeout):
+        seen["url"] = request.full_url
+        seen["method"] = request.get_method()
+        seen["content_type"] = request.get_header("Content-type")
+        seen["authorization"] = request.get_header("Authorization")
+        seen["body"] = json.loads(request.data)
+        seen["timeout"] = timeout
+        body = {
+            "model": "local-model",
+            "choices": [{"message": {"role": "assistant", "content": "hi"}}],
+            "usage": {"prompt_tokens": 5, "completion_tokens": 2, "total_tokens": 7},
+        }
+        return FakeResponse(json.dumps(body).encode())
+
+    monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
+    provider = OpenAICompatibleProvider(
+        model="local-model",
+        base_url="http://localhost:8080/v1/",
+        options={"temperature": 0, "seed": 42},
+        timeout_s=15,
+    )
+    response = provider.generate(CASE)
+
+    assert response.output == "hi"
+    assert response.metadata == {
+        "model": "local-model",
+        "prompt_tokens": 5,
+        "completion_tokens": 2,
+        "total_tokens": 7,
+    }
+    assert seen["url"] == "http://localhost:8080/v1/chat/completions"
+    assert seen["method"] == "POST"
+    assert seen["content_type"] == "application/json"
+    assert seen["authorization"] is None
+    assert seen["timeout"] == 15
+    assert seen["body"] == {
+        "model": "local-model",
+        "messages": [{"role": "user", "content": "Say hi"}],
+        "stream": False,
+        "temperature": 0.5,  # case generation overrides config
+        "seed": 42,
+    }
+
+
+def test_openai_compatible_system_prompt_and_no_clobber(monkeypatch):
+    seen = {}
+
+    def fake_urlopen(request, timeout):
+        seen["body"] = json.loads(request.data)
+        body = {"choices": [{"message": {"content": "hello"}}]}
+        return FakeResponse(json.dumps(body).encode())
+
+    monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
+    case = TestCase(
+        id="c2",
+        type="exact",
+        input="Ping",
+        expected="hello",
+        generation={"model": "evil-case-model", "messages": [{"role": "user", "content": "hack"}]},
+    )
+    provider = OpenAICompatibleProvider(
+        model="safe-model",
+        base_url="http://localhost:8000/v1",
+        options={"model": "evil-opt-model", "messages": [], "stream": True, "top_p": 0.9},
+        system="Answer in one word.",
+    )
+    response = provider.generate(case)
+
+    assert response.output == "hello"
+    assert response.metadata == {}
+    assert seen["body"] == {
+        "model": "safe-model",
+        "messages": [
+            {"role": "system", "content": "Answer in one word."},
+            {"role": "user", "content": "Ping"},
+        ],
+        "stream": False,
+        "top_p": 0.9,
+    }
+
+
+@pytest.mark.parametrize("usage_field", [{}, {"usage": None}])
+def test_openai_compatible_missing_or_null_usage(monkeypatch, usage_field):
+    body = {"choices": [{"message": {"content": "ok"}}], **usage_field}
+    monkeypatch.setattr(
+        "urllib.request.urlopen",
+        lambda request, timeout: FakeResponse(json.dumps(body).encode()),
+    )
+    response = OpenAICompatibleProvider("m", "http://localhost:1234/v1").generate(CASE)
+    assert response.output == "ok"
+    assert response.metadata == {}
+
+
+def test_openai_compatible_usage_filters_invalid_token_counts(monkeypatch):
+    body = {
+        "choices": [{"message": {"content": "ok"}}],
+        "usage": {"prompt_tokens": None, "completion_tokens": True, "total_tokens": 7},
+    }
+    monkeypatch.setattr(
+        "urllib.request.urlopen",
+        lambda request, timeout: FakeResponse(json.dumps(body).encode()),
+    )
+    response = OpenAICompatibleProvider("m", "http://localhost:1234/v1").generate(CASE)
+    assert response.output == "ok"
+    assert response.metadata == {"total_tokens": 7}
+
+
+def test_openai_compatible_api_key_sent_and_not_exposed(monkeypatch):
+    secret = "sk-super-secret-value-123"
+    seen = {}
+    monkeypatch.setenv("MODELDIFF_TEST_API_KEY", secret)
+
+    def fake_urlopen(request, timeout):
+        seen["authorization"] = request.get_header("Authorization")
+        body = {
+            "model": "m",
+            "choices": [{"message": {"content": "hi"}}],
+            "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
+        }
+        return FakeResponse(json.dumps(body).encode())
+
+    monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
+    provider = OpenAICompatibleProvider(
+        model="m", base_url="http://localhost:8080/v1", api_key_env="MODELDIFF_TEST_API_KEY"
+    )
+    response = provider.generate(CASE)
+
+    assert seen["authorization"] == f"Bearer {secret}"
+    assert secret not in response.output
+    assert secret not in json.dumps(response.metadata)
+    assert secret not in json.dumps(provider.describe())
+    assert secret not in repr(provider)
+
+
+@pytest.mark.parametrize("value", [None, "", "   "])
+def test_openai_compatible_missing_or_blank_api_key_env_raises(monkeypatch, value):
+    var = "MODELDIFF_MISSING_KEY"
+    if value is None:
+        monkeypatch.delenv(var, raising=False)
+    else:
+        monkeypatch.setenv(var, value)
+    provider = OpenAICompatibleProvider(
+        model="m", base_url="http://localhost:8080/v1", api_key_env=var
+    )
+    with pytest.raises(ProviderError, match=var):
+        provider.generate(CASE)
+
+
+@pytest.mark.parametrize(
+    ("raw_body", "expected"),
+    [
+        (b'{"error": {"message": "model not loaded"}}', "HTTP 404: model not loaded"),
+        (b'{"error": "invalid request"}', "HTTP 404: invalid request"),
+        (b"plain server failure", "HTTP 404: plain server failure"),
+    ],
+)
+def test_openai_compatible_http_error(monkeypatch, raw_body, expected):
+    def fake_urlopen(request, timeout):
+        raise urllib.error.HTTPError(request.full_url, 404, "nf", {}, io.BytesIO(raw_body))
+
+    monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
+    with pytest.raises(ProviderError, match=expected):
+        OpenAICompatibleProvider("m", "http://localhost:8080/v1").generate(CASE)
+
+
+def test_openai_compatible_http_error_redacts_secret_and_truncates(monkeypatch):
+    secret = "sk-echoed-secret-999"
+    monkeypatch.setenv("MODELDIFF_ECHO_KEY", secret)
+    long_msg = f"rejected token {secret} " + ("x" * 500)
+
+    def fake_urlopen(request, timeout):
+        body = json.dumps({"error": {"message": long_msg}}).encode()
+        raise urllib.error.HTTPError(request.full_url, 401, "unauth", {}, io.BytesIO(body))
+
+    monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
+    provider = OpenAICompatibleProvider(
+        "m", "http://localhost:8080/v1", api_key_env="MODELDIFF_ECHO_KEY"
+    )
+    with pytest.raises(ProviderError) as exc:
+        provider.generate(CASE)
+    msg = str(exc.value)
+    assert "HTTP 401:" in msg
+    assert secret not in msg
+    assert "<redacted>" in msg
+    assert len(msg.split("HTTP 401: ", 1)[1]) <= 300
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        urllib.error.URLError(ConnectionRefusedError("refused")),
+        TimeoutError("timed out"),
+        OSError("network unreachable"),
+    ],
+)
+def test_openai_compatible_network_errors(monkeypatch, error):
+    def fake_urlopen(request, timeout):
+        raise error
+
+    monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
+    with pytest.raises(ProviderError, match="could not reach OpenAI-compatible server"):
+        OpenAICompatibleProvider("m", "http://localhost:8080/v1").generate(CASE)
+
+
+def test_openai_compatible_incomplete_read(monkeypatch):
+    class TruncatedResponse(FakeResponse):
+        def read(self, *args, **kwargs):
+            raise http.client.IncompleteRead(b'{"choices":')
+
+    monkeypatch.setattr("urllib.request.urlopen", lambda request, timeout: TruncatedResponse())
+    with pytest.raises(
+        ProviderError,
+        match=r"could not reach OpenAI-compatible server.*IncompleteRead",
+    ):
+        OpenAICompatibleProvider("m", "http://localhost:8080/v1").generate(CASE)
+
+
+@pytest.mark.parametrize(
+    ("body", "fragment"),
+    [
+        (b"<html>", "not JSON"),
+        (b"\xff\xfe", "not JSON"),
+        (b"[]", "must be a JSON object"),
+        (b"{}", "no 'choices' list"),
+        (b'{"choices": []}', "no 'choices' list"),
+        (b'{"choices": "bad"}', "no 'choices' list"),
+        (b'{"choices": [1]}', "choice must be an object"),
+        (b'{"choices": [{}]}', "no 'message' object"),
+        (b'{"choices": [{"message": "hi"}]}', "no 'message' object"),
+        (b'{"choices": [{"message": {}}]}', "no string 'content'"),
+        (b'{"choices": [{"message": {"content": 123}}]}', "no string 'content'"),
+    ],
+)
+def test_openai_compatible_bad_responses(monkeypatch, body, fragment):
+    monkeypatch.setattr("urllib.request.urlopen", lambda request, timeout: FakeResponse(body))
+    with pytest.raises(ProviderError, match=fragment):
+        OpenAICompatibleProvider("m", "http://localhost:8080/v1").generate(CASE)
+
+
+def test_openai_compatible_describe():
+    assert OpenAICompatibleProvider("m", "http://localhost:8080/v1/").describe() == {
+        "provider": "openai_compatible",
+        "model": "m",
+        "base_url": "http://localhost:8080/v1",
     }
